@@ -1,1 +1,0 @@
-*/15 * * * * cd /srv && xvfb-run -a python -m app.common.main
