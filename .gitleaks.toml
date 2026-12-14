@@ -1,0 +1,16 @@
+title = "Gitleaks project config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore test fixtures and example/XAPK lines in README"
+paths = [
+  '''^tests/fixtures/''',
+  '''^README\.md$'''
+]
+regexTarget = "line"
+regexes = [
+  '''X-API-Key''',
+  '''(?i)xapk'''
+]

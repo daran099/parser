@@ -1,43 +1,74 @@
 services:
   postgres:
-    image: postgres:latest
+    image: postgres:18        # лучше закрепить мажорную версию: узнай `docker compose exec postgres postgres --version`
     container_name: price_tracker
     environment:
-      POSTGRES_DB: price_tracker_db
-      POSTGRES_USER: tracker
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tracker -d price_tracker_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
+      timeout: 3s
       retries: 10
+    networks: [db_net]
 
   redis:
     image: redis:7
-    ports:
-      - "127.0.0.1:6379:6379"
-
-  worker:
-    build: .
-    init: true
-    command: sh -c "xvfb-run -a python -m app.common.main; exec /usr/local/bin/supercronic /srv/crontab"
-    env_file: .env
+    user: redis
     environment:
-      DATABASE_URL: postgresql+asyncpg://tracker:${POSTGRES_PASSWORD}@postgres:5432/price_tracker_db
-      REDIS_URL: redis://redis:6379/0
-    shm_size: "1gb"            # Chromium в Docker падает с маленьким /dev/shm
+      REDIS_RO_PASSWORD: ${REDIS_RO_PASSWORD}
+      REDIS_RW_PASSWORD: ${REDIS_RW_PASSWORD}
+    command: >
+      sh -c "printf 'user default off\nuser public_ro on >%s ~prices:* +hget +hmget +zrange +zcard +exists +client|setinfo\nuser writer on >%s ~prices:* +@all -@dangerous\n' \"$$REDIS_RO_PASSWORD\" \"$$REDIS_RW_PASSWORD\" > /tmp/users.acl && exec redis-server --aclfile /tmp/users.acl"
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    networks: [redis_net]
+
+  migrate:
+    build: .
+    command: alembic upgrade head
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_started
+    networks: [db_net]
+    restart: "no"
+
+  admin_api:
+    build: .
+    command: uvicorn app.admin_api.main:app --host 0.0.0.0 --port 8001
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ADMIN_API_KEY: ${ADMIN_API_KEY}
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [db_net]
     restart: unless-stopped
 
-    volumes:
-      - ./debug:/srv/debug
+  public_api:
+    build: .
+    command: uvicorn app.public_api.main:app --host 0.0.0.0 --port 8000
+    environment:
+      REDIS_URL: redis://public_ro:${REDIS_RO_PASSWORD}@redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+    networks: [redis_net]
+    restart: unless-stopped
+
+networks:
+  db_net:
+  redis_net:
 
 volumes:
   postgres_data:

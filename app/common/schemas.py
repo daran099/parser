@@ -1,6 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 from fastapi import Path
 
@@ -82,3 +82,11 @@ class ItemList(BaseModel):
     offset: int
     limit: int
     items: list[ItemOut]
+
+
+class PriceRow(NamedTuple):
+    id: int
+    name: str
+    url: str
+    last_price: Decimal
+    updated_at: datetime

@@ -7,12 +7,20 @@ from patchright.async_api import async_playwright
 from selectolax.lexbor import LexborHTMLParser
 
 
+CAPTCHA_MARKERS = ("captcha-delivery.com", "allegrocaptcha.com")
+
+
 class CaptchaError(RuntimeError):
     """Выбрасывается при обнаружении капчи DataDome."""
 
 
 class DataLayerNotFoundError(LookupError):
     """Выбрасывается, если тег со script dataLayer не найден."""
+
+
+def raise_if_captcha(html: str) -> None:
+    if any(marker in html for marker in CAPTCHA_MARKERS):
+        raise CaptchaError("Обнаружена капча")
 
 
 
@@ -49,8 +57,7 @@ async def get_allegro_datalayer_html(
             await asyncio.sleep(random.uniform(1.0, 2.0))
 
             html = await page.content()
-            if "captcha-delivery.com" in html or "allegrocaptcha.com" in html:
-                raise CaptchaError("Обнаружена капча")
+            raise_if_captcha(html)
 
             return extract_datalayer_script_html(html)
         finally:

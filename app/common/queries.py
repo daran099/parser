@@ -7,18 +7,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.common.base import async_session
 from app.common.models import Item
+from app.common.schemas import PriceRow
 
 
 class ItemAlreadyExistsError(Exception):
     """Товар с таким url уже есть в базе."""
-
-
-class PriceRow(NamedTuple):
-    id: int
-    name: str
-    url: str
-    last_price: Decimal
-    updated_at: datetime
 
 
 async def add_item(name: str, url: str) -> Item:

@@ -1,0 +1,104 @@
+services:
+  postgres:
+    image: postgres:18
+    container_name: price_tracker
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [db_net]
+
+  redis:
+    image: redis:7
+    user: redis
+    environment:
+      REDIS_RO_PASSWORD: ${REDIS_RO_PASSWORD}
+      REDIS_RW_PASSWORD: ${REDIS_RW_PASSWORD}
+    command: >
+      sh -c "printf 'user default off\nuser public_ro on >%s ~prices:* +hget +hmget +zrange +zcard +exists +client|setinfo\nuser writer on >%s ~prices:* +@all -@dangerous\n' \"$$REDIS_RO_PASSWORD\" \"$$REDIS_RW_PASSWORD\" > /tmp/users.acl && exec redis-server --aclfile /tmp/users.acl"
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    networks: [redis_net]
+
+  migrate:
+    build: .
+    command: alembic upgrade head
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [db_net]
+    restart: "no"
+
+  admin_api:
+    build: .
+    command: uvicorn app.admin_api.main:app --host 0.0.0.0 --port 8001
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ADMIN_API_KEY: ${ADMIN_API_KEY}
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [db_net]
+    restart: unless-stopped
+
+  public_api:
+    build: .
+    command: uvicorn app.public_api.main:app --host 0.0.0.0 --port 8000
+    environment:
+      REDIS_URL: redis://public_ro:${REDIS_RO_PASSWORD}@redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+    networks: [redis_net]
+    restart: unless-stopped
+
+  # --- НОВОЕ: парсер, который запускается по расписанию CRON_SCHEDULE ---
+  parser:
+    build:
+      context: .
+      dockerfile: Dockerfile.parser
+    # supercronic не подставляет переменные окружения в расписание,
+    # поэтому crontab собираем при старте контейнера из CRON_SCHEDULE.
+    # xvfb-run -a даёт виртуальный дисплей для браузера (headless=False).
+    command: >
+      sh -c "echo \"$$CRON_SCHEDULE cd /srv && xvfb-run -a python -m app.common.main\" > /tmp/crontab
+      && exec supercronic /tmp/crontab"
+    environment:
+      CRON_SCHEDULE: "${CRON_SCHEDULE:-*/15 * * * *}"
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://writer:${REDIS_RW_PASSWORD}@redis:6379/0   # парсер пишет в Redis -> нужен writer
+      PROXIES: "${PROXIES:-[]}"
+      MAX_PROXY_ATTEMPTS: ${MAX_PROXY_ATTEMPTS:-3}
+      RETRIES_PER_PROXY: ${RETRIES_PER_PROXY:-3}
+      RETRY_DELAY_SECONDS: ${RETRY_DELAY_SECONDS:-2.0}
+      MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-3}
+      PROXY_COOLDOWN_SECONDS: ${PROXY_COOLDOWN_SECONDS:-300}
+    shm_size: "1gb"            # Chromium падает при маленьком /dev/shm (по умолчанию в Docker 64 МБ)
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+    networks: [db_net, redis_net]
+    restart: unless-stopped
+
+networks:
+  db_net:
+  redis_net:
+
+volumes:
+  postgres_data:
