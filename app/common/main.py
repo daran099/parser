@@ -1,12 +1,13 @@
 import asyncio
 
+import storage
+
 from app.common.base import async_session
 from app.common.config import MAX_CONCURRENT_REQUESTS, PROXIES
 from app.common.logger import logger, setup_logger
 from app.common.proxy_pool import ProxyPool
 from app.common.schemas import Prices
 from app.common.script import process_url
-import storage
 
 
 async def main() -> None:
