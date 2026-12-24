@@ -1,7 +1,6 @@
 import asyncio
 
-import storage
-
+from app.common import storage
 from app.common.base import async_session
 from app.common.config import MAX_CONCURRENT_REQUESTS, PROXIES
 from app.common.logger import logger, setup_logger
