@@ -6,14 +6,14 @@ from app.common.logger import logger, setup_logger
 from app.common.proxy_pool import ProxyPool
 from app.common.schemas import Prices
 from app.common.script import process_url
-from app.common.storage import get_all_urls_for_update, update_prices
+import storage
 
 
 async def main() -> None:
     setup_logger()
 
     async with async_session() as session:
-        items = await get_all_urls_for_update(session)
+        items = await storage.get_all_urls_for_update(session)
 
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
     pool = ProxyPool(PROXIES)
@@ -26,7 +26,7 @@ async def main() -> None:
     )
 
     async with async_session() as session, session.begin():
-        await update_prices(session, prices)
+        await storage.update_prices(session, prices)
 
     logger.info(f"Обновлено {len(prices.root)} из {len(items.root)}")
 
