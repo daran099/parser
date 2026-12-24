@@ -1,0 +1,51 @@
+[project]
+name = "parser"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "aiohttp>=3.14.5",
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "opentelemetry-api>=1.46.2",
+    "patchright>=1.64.4",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.5",
+    "selectolax>=1.0.2",
+    "sqlalchemy>=2.1.10",
+]
+
+[dependency-groups]
+dev = [
+    "black>=26.12.0",
+    "httpx>=0.29.0",
+    "mypy>=2.5.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.0",
+    "ruff>=0.17.8",
+    "vulture>=2.16",
+]
+
+[tool.alembic]
+script_location = "%(here)s/alembic"
+prepend_sys_path = ["."]
+path_separator = "os"
+sqlalchemy.url = "postgresql+asyncpg://tracker:CHANGE_ME@localhost:5432/price_tracker_db"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "integration: нужен тестовый Postgres (docker-compose.test.yaml)",
+]
+
+[tool.mypy]
+explicit_package_bases = true
+
+[tool.vulture]
+ignore_names = ["services_up", "migrated_db"]

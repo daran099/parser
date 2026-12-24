@@ -1,42 +1,55 @@
 import json
-import os
 from pathlib import Path
+from typing import Annotated, Any
 
-from dotenv import load_dotenv
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")  # <корень проекта>/.env
-
-
-def _get_int(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    return int(raw) if raw is not None and raw.strip() != "" else default
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
-def _get_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    return float(raw) if raw is not None and raw.strip() != "" else default
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    MAX_PROXY_ATTEMPTS: int = Field(default=3, ge=1)
+    RETRIES_PER_PROXY: int = Field(default=3, ge=1)
+    RETRY_DELAY_SECONDS: float = Field(default=2.0, ge=0)
+    MAX_CONCURRENT_REQUESTS: int = Field(default=3, ge=1)
+    PROXY_COOLDOWN_SECONDS: int = Field(default=300, ge=0)
+
+    PROXIES: Annotated[list[dict[str, str]], NoDecode] = Field(default_factory=list)
+
+    DATABASE_URL: str = ""
+
+    @field_validator("PROXIES", mode="before")
+    @classmethod
+    def _parse_proxies(_cls, value: Any) -> Any:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            parsed = json.loads(raw)
+            if not isinstance(parsed, list):
+                # Pydantic v2 не превращает TypeError из валидатора в ValidationError
+                raise ValueError(  # noqa: TRY004
+                    "PROXIES в .env должен быть JSON-списком объектов"
+                )
+            return parsed
+        return value
 
 
-def _get_proxies(name: str = "PROXIES") -> list[dict[str, str]]:
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return []
-    parsed = json.loads(raw)
-    if not isinstance(parsed, list):
-        raise ValueError(f"{name} в .env должен быть JSON-списком объектов")
-    return parsed
+settings = Settings()
 
+MAX_PROXY_ATTEMPTS = settings.MAX_PROXY_ATTEMPTS
+RETRIES_PER_PROXY = settings.RETRIES_PER_PROXY
+RETRY_DELAY_SECONDS = settings.RETRY_DELAY_SECONDS
+MAX_CONCURRENT_REQUESTS = settings.MAX_CONCURRENT_REQUESTS
+PROXY_COOLDOWN_SECONDS = settings.PROXY_COOLDOWN_SECONDS
 
-MAX_PROXY_ATTEMPTS = _get_int("MAX_PROXY_ATTEMPTS", 3)
-RETRIES_PER_PROXY = _get_int("RETRIES_PER_PROXY", 3)
-RETRY_DELAY_SECONDS = _get_float("RETRY_DELAY_SECONDS", 2.0)
-MAX_CONCURRENT_REQUESTS = _get_int("MAX_CONCURRENT_REQUESTS", 3)
-PROXY_COOLDOWN_SECONDS = _get_int("PROXY_COOLDOWN_SECONDS", 300)
+PROXIES = settings.PROXIES
 
-PROXIES: list[dict[str, str]] = _get_proxies("PROXIES")
-
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")
-DATABASE_URL = os.getenv("DATABASE_URL", "")
-
-CRON_SCHEDULE = os.getenv("CRON_SCHEDULE", "*/15 * * * *")
+DATABASE_URL = settings.DATABASE_URL

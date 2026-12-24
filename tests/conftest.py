@@ -1,8 +1,8 @@
 import os
 
-os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost:5433/price_tracker_test"
-os.environ["REDIS_URL"] = "redis://localhost:6380/0"
-os.environ["ADMIN_API_KEY"] = "test-admin-key"
+os.environ["DATABASE_URL"] = (
+    "postgresql+asyncpg://test:test@localhost:5433/price_tracker_test"
+)
 os.environ["PROXIES"] = "[]"
 
 

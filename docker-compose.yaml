@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:18        # лучше закрепить мажорную версию: узнай `docker compose exec postgres postgres --version`
+    image: postgres:18
     container_name: price_tracker
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
@@ -17,17 +17,6 @@ services:
       retries: 10
     networks: [db_net]
 
-  redis:
-    image: redis:7
-    user: redis
-    environment:
-      REDIS_RO_PASSWORD: ${REDIS_RO_PASSWORD}
-      REDIS_RW_PASSWORD: ${REDIS_RW_PASSWORD}
-    command: >
-      sh -c "printf 'user default off\nuser public_ro on >%s ~prices:* +hget +hmget +zrange +zcard +exists +client|setinfo\nuser writer on >%s ~prices:* +@all -@dangerous\n' \"$$REDIS_RO_PASSWORD\" \"$$REDIS_RW_PASSWORD\" > /tmp/users.acl && exec redis-server --aclfile /tmp/users.acl"
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
-    networks: [redis_net]
 
   migrate:
     build: .
@@ -40,35 +29,9 @@ services:
     networks: [db_net]
     restart: "no"
 
-  admin_api:
-    build: .
-    command: uvicorn app.admin_api.main:app --host 0.0.0.0 --port 8001
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      ADMIN_API_KEY: ${ADMIN_API_KEY}
-    ports:
-      - "127.0.0.1:8001:8001"
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-    networks: [db_net]
-    restart: unless-stopped
-
-  public_api:
-    build: .
-    command: uvicorn app.public_api.main:app --host 0.0.0.0 --port 8000
-    environment:
-      REDIS_URL: redis://public_ro:${REDIS_RO_PASSWORD}@redis:6379/0
-    ports:
-      - "8000:8000"
-    depends_on:
-      - redis
-    networks: [redis_net]
-    restart: unless-stopped
 
 networks:
   db_net:
-  redis_net:
 
 volumes:
   postgres_data:

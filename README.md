@@ -1,187 +1,183 @@
 # Price Tracker (Allegro)
 
-Сервис отслеживает цены на товары Allegro. Парсер открывает страницы товаров в браузере, достаёт цену и сохраняет её в Postgres. Затем актуальные цены выкладываются в Redis, откуда их отдаёт публичный API.
+Парсер отслеживает цены на товары Allegro: открывает страницы товаров в Chromium (через
+`patchright`), достаёт цену из `dataLayer` и сохраняет её в Postgres.
 
-##### ВНИМАНИЕ! ВСЕ ЗАВАЙБКОЖЕНО В ХЛАМ! МОЖЕТ БЫТЬ ПЕРЕДОЗИРОВКА ИИ КОДОМ!
+> ВНИМАНИЕ! ВСЁ ЗАВАЙБКОЖЕНО В ХЛАМ! МОЖЕТ БЫТЬ ПЕРЕДОЗИРОВКА ИИ КОДОМ!
 
 ## Как это работает
 
-```
-                 ┌──────────────┐   CRUD товаров   ┌───────────┐
-   вы ─────────► │  Admin API   │ ───────────────► │ Postgres  │ ◄──── источник правды
- (X-API-Key)     │  (порт 8001) │                  │           │
-                 └──────────────┘                  └─────▲─────┘
-                                                         │ цены
-                 ┌──────────────┐  читает URL      ┌─────┴─────┐
-                 │   Парсер     │ ◄─────────────── │ queries   │
-                 │ (на хосте)   │ ── Chromium ──►  Allegro
-                 └──────┬───────┘
-                        │ полная перезапись кэша
-                 ┌──────▼───────┐   только чтение  ┌───────────┐
-                 │    Redis     │ ◄─────────────── │ Public API│ ◄── пользователи
-                 │  (кэш цен)   │                  │ (порт 8000)│
-                 └──────────────┘                  └───────────┘
-```
+Один запуск `app/common/main.py`:
 
-Один прогон парсера (`app/common/main.py`):
-1. Берёт из Postgres все **активные** товары.
-2. Для каждого открывает страницу в Chromium (до `MAX_CONCURRENT_REQUESTS` одновременно), достаёт цену из `dataLayer`. При ошибках повторяет, при капче меняет прокси.
-3. Записывает все найденные цены в Postgres одной транзакцией. Если цену достать не удалось, остаётся старая.
-4. Читает из Postgres все активные товары с ценой и **целиком** заменяет ими данные в Redis.
+1. Читает из Postgres все товары (`id`, `url`) через `storage.get_all_urls_for_update()`.
+2. Обрабатывает их параллельно (до `MAX_CONCURRENT_REQUESTS`, у каждого свой Chromium):
+   - открывает страницу и получает HTML (`browse.get_allegro_datalayer_html`);
+   - проверяет наличие капчи;
+   - достаёт цену из `dataLayer` (`browse.get_price`);
+   - при `PlaywrightError`/`CaptchaError` повторяет попытку; при капче с включёнными прокси
+     сразу переходит к следующему прокси. `ProxyPool` раздаёт прокси по кругу, после
+     исчерпания попыток на слоте выдерживается `PROXY_COOLDOWN_SECONDS`.
+3. Собирает успешные результаты в `Prices` и одной транзакцией обновляет `last_price` и
+   `updated_at` через `storage.update_prices()`.
+4. Если цену получить не удалось, у товара остаётся старая цена.
 
-Если Redis недоступен, ошибка пишется в лог, а Postgres уже обновлён.
-
-### Почему так
-- **Postgres** хранит данные, а **Redis** только быстрая «витрина» для чтения. Публичный API вообще не ходит в базу и сидит в отдельной сети.
-- **Разные права в Redis (ACL):** `writer` (парсер) пишет, `public_ro` (публичный API) может только читать.
-- **Атомарная запись кэша:** данные сначала пишутся во временные ключи `:tmp`, потом `RENAME` ставит их поверх рабочих в одной транзакции. Читатель никогда не увидит половину данных.
-- **TTL кэша 1 час:** если парсер перестал работать, устаревшие цены сами исчезнут, а не будут висеть вечно.
-- **Админ API не трогает Redis:** новый или изменённый товар появится в публичном API только после следующего прогона парсера.
-- **Прокси:** `ProxyPool` раздаёт прокси по кругу. Прокси, на котором была ошибка или капча, «отдыхает» `PROXY_COOLDOWN_SECONDS` (в пределах одного прогона).
+Redis и HTTP API в проекте нет: единственное хранилище — Postgres.
 
 ## Структура проекта
 
 ```
 parser/
-├── alembic/                 миграции БД
-├── app/
-│   ├── admin_api/main.py    CRUD товаров, защищён ключом X-API-Key (Postgres)
-│   ├── public_api/main.py   чтение цен из Redis, без авторизации
-│   └── common/
-│       ├── main.py          точка входа парсера (один прогон)
-│       ├── script.py        process_url: повторы, капча, смена прокси
-│       ├── browse.py        Chromium (patchright), поиск dataLayer, разбор цены
-│       ├── proxy_pool.py    пул прокси с «отдыхом»
-│       ├── queries.py       все запросы к Postgres
-│       ├── cache.py         запись цен в Redis
-│       ├── models.py        модель Item (SQLAlchemy)
-│       ├── schemas.py       схемы запросов/ответов, проверка ссылок
-│       ├── config.py        настройки из .env
-│       ├── base.py          подключение к БД
-│       └── logger.py        логи в консоль и logs/app.log
+├── alembic/
+│   ├── env.py                 настройка Alembic (URL из .env)
+│   └── versions/              миграции
+├── app/common/
+│   ├── base.py                async engine и фабрика сессий SQLAlchemy
+│   ├── browse.py              Chromium (patchright), капча, dataLayer, цена
+│   ├── config.py              настройки из .env (pydantic-settings)
+│   ├── logger.py              setup_logger(): консоль и logs/app.log
+│   ├── main.py                точка входа парсера (один прогон)
+│   ├── models.py              модель Item (SQLAlchemy)
+│   ├── proxy_pool.py          пул прокси
+│   ├── schemas.py             Pydantic-схемы и нормализация ссылок
+│   ├── script.py              process_url(): повторы, капча, смена прокси
+│   └── storage.py             запросы к Postgres (сессия передаётся снаружи)
+├── deploy/logrotate.conf      внешнее вращение logs/app.log
 ├── tests/
-│   ├── unit/                тесты без внешних сервисов
-│   ├── integration/         тесты с реальными Postgres и Redis
-│   ├── fixtures/            сохранённые HTML-страницы Allegro
-│   └── conftest.py          тестовое окружение (порты, ключи)
-├── nid/                     вариант с запуском по cron в Docker (см. ниже)
-├── docker-compose.yaml      Postgres, Redis, миграции, оба API
-├── docker-compose.test.yaml тестовые Postgres и Redis
-├── Dockerfile
-├── alembic.ini
-├── pytest.ini
-├── requirements.txt
-└── requirements-dev.txt
+│   ├── fixtures/              сохранённые HTML-страницы Allegro
+│   ├── unit/                  тесты без внешних сервисов
+│   ├── integration/           тесты с реальным Postgres
+│   └── conftest.py            общие фикстуры и тестовое окружение
+├── docker-compose.yaml        Postgres и применение миграций
+├── docker-compose.test.yaml   тестовый Postgres
+├── Dockerfile                 образ приложения на uv
+├── pyproject.toml             зависимости и конфиги uv, Alembic, pytest, mypy, vulture
+├── uv.lock
+├── .env.example
+└── README.md
 ```
 
 ## Запуск
 
-Парсер запускается **на хосте** (на вашей машине), всё остальное в Docker. Причину см. в разделе «Запуск по расписанию».
+Нужны Python 3.14+, [uv](https://docs.astral.sh/uv/) и Docker (для Postgres). Парсер
+запускается на хосте, Postgres — в контейнере.
 
 ### 1. Подготовка
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-patchright install chromium
+uv sync
+uv run patchright install chromium
+cp .env.example .env          # Windows: скопируйте .env.example в .env вручную
 ```
 
+Замените `change-me` в `.env` на свои значения пароля Postgres и проверьте `DATABASE_URL`
+(он должен соответствовать `POSTGRES_*`).
 
-Создайте `.env` в корне проекта, скопируйте содержание `.env.example`, (значения `change-me` замените своими)
-
-
-### 2. Инфраструктура и API
+### 2. Postgres и миграции
 
 ```bash
 docker compose up -d --build
 ```
 
-Поднимутся Postgres, Redis, применятся миграции (`migrate`), стартуют `admin_api` (порт 8001) и `public_api` (порт 8000).
+Поднимается `postgres` (порт `127.0.0.1:${POSTGRES_PORT:-5432}`) и одноразовый сервис
+`migrate`, который выполняет `alembic upgrade head` и завершается. `migrate` подключается
+к базе по адресу `postgres:5432` и использует пароль из `.env`.
 
 ### 3. Добавьте товары
 
+Отдельного API или CLI для управления товарами нет. Товары можно добавить напрямую в
+Postgres:
+
 ```bash
-curl -X POST http://localhost:8001/items \
-  -H "X-API-Key: change-me-admin" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Мой товар", "url": "https://allegro.pl/oferta/..."}'
+docker compose exec postgres psql -U tracker -d price_tracker_db \
+  -c "INSERT INTO items (name, url) VALUES ('Мой товар', 'https://allegro.pl/oferta/...');"
 ```
 
-Ссылка должна вести на `allegro.pl`, всё после пути (`?...`, `#...`) отбрасывается.
+Ссылка должна вести на `allegro.pl`. При чтении схема нормализует её (оставляет только
+`https://allegro.pl/<путь>` без query и fragment), но лучше сразу хранить нормализованный
+URL. Для работы из кода в `app/common/storage.py` есть `add_item`, `get_item`,
+`get_items`, `update_item`, `delete_item` и `get_all_prices`.
 
 ### 4. Запустите парсер
 
 ```bash
-python -m app.common.main
+uv run python -m app.common.main
 ```
 
-Один запуск делает один полный прогон (см. «Как это работает») и завершается.
+Один запуск делает один полный прогон и завершается. В лог пишется
+`Обновлено N из M`.
 
-### 5. Смотрите цены
+### 5. Посмотрите цены
 
 ```bash
-curl http://localhost:8000/prices                  # список, ?offset=0&limit=10
-curl http://localhost:8000/prices/1                # один товар
+docker compose exec postgres psql -U tracker -d price_tracker_db \
+  -c "SELECT id, name, url, last_price, updated_at FROM items ORDER BY id;"
 ```
 
-Интерактивная документация FastAPI: `http://localhost:8000/docs`.
+## Настройки
 
-## API
-
-**Admin API** (порт 8001, заголовок `X-API-Key` обязателен):
-
-| Метод | Путь | Что делает |
-|---|---|---|
-| POST | `/items` | добавить товар (409, если такая ссылка уже есть) |
-| GET | `/items` | список с пагинацией (`offset`, `limit` до 100) |
-| GET | `/items/{id}` | один товар |
-| PATCH | `/items/{id}` | изменить `name`, `url`, `is_active` (при смене ссылки старая цена сбрасывается) |
-| DELETE | `/items/{id}` | удалить товар |
-
-**Public API** (порт 8000):
-
-| Метод | Путь | Что делает |
-|---|---|---|
-| GET | `/prices` | цены из Redis с пагинацией |
-| GET | `/prices/{id}` | цена одного товара (404, если её нет в кэше) |
-
-## Настройки парсера
+Все переменные лежат в `.env` в корне проекта (пример — `.env.example`) и читаются через
+`pydantic-settings` в `app/common/config.py`.
 
 | Переменная | Что значит |
 |---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | параметры Postgres для Docker и сборки URL |
+| `DATABASE_URL` | подключение парсера с хоста: `postgresql+asyncpg://...` |
 | `MAX_PROXY_ATTEMPTS` | сколько разных прокси перебрать для одного товара (если прокси настроены) |
 | `RETRIES_PER_PROXY` | сколько раз пробовать на одном прокси (или без прокси) |
 | `RETRY_DELAY_SECONDS` | пауза между повторами, умножается на номер попытки (2 с, 4 с…) |
-| `MAX_CONCURRENT_REQUESTS` | сколько товаров обрабатывается одновременно (у каждого свой Chromium) |
+| `MAX_CONCURRENT_REQUESTS` | сколько товаров обрабатывается одновременно |
 | `PROXY_COOLDOWN_SECONDS` | на сколько прокси «отдыхает» после неудачи (в пределах одного прогона) |
-| `PROXIES` | JSON-список прокси, `[]` = без прокси |
+| `PROXIES` | JSON-список прокси `{"server": "...", "username": "...", "password": "..."}`; `[]` = без прокси |
 
-Пример: без прокси будет максимум 3 попытки на товар; с прокси максимум 3 × 3 = 9 запусков браузера. Капча без прокси повторяется как обычная ошибка, с прокси сразу переключает на следующий.
+Без прокси будет максимум 3 попытки на товар; с прокси — до 3 × 3 = 9 запусков браузера.
+Капча без прокси повторяется как обычная ошибка, с прокси сразу переключает на следующий.
+
+## Логи и миграции
+
+- `setup_logger()` вызывается в начале `main()` и настраивает вывод в консоль и
+  `logs/app.log`.
+- Вращение лога в приложении не делается: используется внешний `deploy/logrotate.conf`
+  (`copytruncate`, ротация по размеру).
+- Alembic настраивается секцией `[tool.alembic]` в `pyproject.toml`, отдельный
+  `alembic.ini` не нужен. `alembic/env.py` берёт `DATABASE_URL` из окружения/`.env` или
+  собирает URL из `POSTGRES_*`.
+- При запуске на хосте: `uv run alembic upgrade head`, `uv run alembic revision --autogenerate -m "..."`.
 
 ## Запуск по расписанию
 
-Автоматического расписания в основном варианте **нет**: парсер запускается вручную командой выше. При желании его можно повесить на Планировщик заданий Windows или cron на хосте, например раз в 15 минут.
+Парсер одноразовый, встроенного планировщика нет. Его можно запускать по расписанию
+системным cron/Планировщиком заданий, например раз в 15 минут:
 
-В папке `nid/` лежит вариант, где парсер крутится в Docker и запускается по cron (`CRON_SCHEDULE`, по умолчанию каждые 15 минут): `docker-compose.cron.yaml` и `Dockerfile.parser` (supercronic, Chromium, виртуальный дисплей). **Он не используется**: из контейнера на Linux Allegro сразу показывает капчу, поэтому цены получить не удаётся. Файлы оставлены как пример задуманной схемы. Запуск: `docker compose -f nid/docker-compose.cron.yaml up --build` (пути `context` и `dockerfile` в файле при необходимости поправьте под расположение папки).
-
-Переменная `CRON_SCHEDULE` читается только в этом варианте.
+```bash
+cd /path/to/parser && uv run python -m app.common.main
+```
 
 ## Тесты
 
 ```bash
-pip install -r requirements-dev.txt
-
-pytest -m "not integration"        # юнит-тесты, ничего поднимать не нужно
+uv run pytest -m "not integration"          # юнит-тесты, сервисы не нужны
 
 docker compose -f docker-compose.test.yaml up -d --wait
-pytest -m integration              # интеграционные тесты
-pytest                             # все сразу
+uv run pytest -m integration                # интеграционные тесты
+uv run pytest                               # все тесты
 docker compose -f docker-compose.test.yaml down
 ```
 
-Тестовые Postgres (порт 5433) и Redis (порт 6380) отдельные, хранят данные в памяти и никак не связаны с рабочими. Если приложение подключено не к тестовой БД, тесты остановятся сами. Схема в тестах создаётся настоящими миграциями Alembic, а перед каждым тестом база и Redis очищаются.
+Тестовый Postgres поднимается на порту `5433` (БД `price_tracker_test`), хранит данные в
+памяти и не связан с рабочим. Если приложение подключено не к тестовой БД, тесты
+останавливаются. Схема создаётся настоящими миграциями Alembic, перед каждым тестом
+таблицы очищаются.
 
-Что покрыто:
-- **unit:** разбор страницы и цены, обнаружение капчи, логика повторов и прокси в `process_url`;
-- **integration:** все запросы к Postgres, запись в Redis, оба API, полный прогон `main()` (браузер подменён, вместо него HTML из `tests/fixtures`).
+- **unit:** разбор `dataLayer` и цены, обнаружение капчи, повторы и переключение прокси в
+  `process_url`.
+- **integration:** запросы `storage`, обновление цен, полный прогон `main()` с подменённым
+  браузером (HTML из `tests/fixtures`).
+
+## Линтеры
+
+```bash
+uv run ruff check app tests alembic
+uv run black --check app tests alembic
+uv run mypy app tests
+uv run vulture app tests --min-confidence 80
+```

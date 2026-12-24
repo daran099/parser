@@ -4,11 +4,9 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
 
 import pytest
 import pytest_asyncio
-import redis.asyncio as redis
 from sqlalchemy import text
 
 from app.common.base import async_session, engine
@@ -37,20 +35,14 @@ def _port_open(host: str, port: int) -> bool:
 def services_up():
     # Защита: приложение обязано смотреть именно в тестовую БД
     if engine.url.database != TEST_DB_NAME:
-        pytest.exit(f"Приложение подключено к БД {engine.url.database!r}, а не к тестовой. Остановка.", returncode=2)
-
-    redis_url = urlparse(os.environ["REDIS_URL"])
-    missing = [
-        name
-        for name, host, port in (
-            ("Postgres", engine.url.host, engine.url.port),
-            ("Redis", redis_url.hostname, redis_url.port),
-        )
-        if not _port_open(host, port)
-    ]
-    if missing:
         pytest.exit(
-            f"Не запущены тестовые сервисы: {', '.join(missing)}. "
+            f"Приложение подключено к БД {engine.url.database!r}, а не к тестовой. Остановка.",
+            returncode=2,
+        )
+
+    if not _port_open(engine.url.host, engine.url.port):
+        pytest.exit(
+            "Не запущен тестовый Postgres. "
             "Выполни: docker compose -f docker-compose.test.yaml up -d --wait",
             returncode=2,
         )
@@ -81,29 +73,16 @@ async def clean_db(migrated_db):
         await conn.execute(text(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
 
 
-@pytest_asyncio.fixture(scope="session")
-async def redis_client(services_up):
-    client = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
-    yield client
-    await client.aclose()
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def clean_redis(redis_client):
-    await redis_client.flushdb()
-
-
 @pytest.fixture
 def make_item():
     """Фабрика товаров: кладёт запись прямо в БД, не через тестируемые функции."""
     counter = itertools.count(1)
 
-    async def _make(*, name=None, url=None, is_active=True, last_price=None) -> Item:
+    async def _make(*, name=None, url=None, last_price=None) -> Item:
         n = next(counter)
         item = Item(
             name=name or f"Item {n}",
             url=url or f"https://allegro.pl/oferta/item-{n}",
-            is_active=is_active,
             last_price=last_price,
         )
         async with async_session() as session:

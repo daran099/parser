@@ -19,12 +19,3 @@ async def test_ids_restart_a(make_item):
 
 async def test_ids_restart_b(make_item):
     assert (await make_item()).id == 1
-
-
-async def test_redis_isolation_a(redis_client):
-    await redis_client.set("k", "v")
-    assert await redis_client.get("k") == "v"
-
-
-async def test_redis_isolation_b(redis_client):
-    assert await redis_client.dbsize() == 0

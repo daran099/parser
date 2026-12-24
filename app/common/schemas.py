@@ -1,20 +1,26 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, NamedTuple
+from typing import Annotated
 from urllib.parse import urlsplit, urlunsplit
-from fastapi import Path
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     StringConstraints,
     field_validator,
     model_validator,
 )
 
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
-ItemId = Annotated[int, Path(ge=1, le=2_147_483_647, description="ID товара")]
+Name = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+]
+ItemId = Annotated[int, Field(gt=0, le=2_147_483_647)]
+Price = Annotated[
+    Decimal,
+    Field(ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False),
+]
 
 
 def normalize_url(value: str) -> str:
@@ -40,7 +46,7 @@ class ItemCreate(BaseModel):
 
     @field_validator("url")
     @classmethod
-    def _check_url(cls, value: str) -> str:
+    def _check_url(_cls, value: str) -> str:
         return normalize_url(value)
 
 
@@ -49,15 +55,14 @@ class ItemUpdate(BaseModel):
 
     name: Name | None = None
     url: str | None = Field(default=None, max_length=2048)
-    is_active: bool | None = None
 
     @field_validator("url")
     @classmethod
-    def _check_url(cls, value: str | None) -> str | None:
+    def _check_url(_cls, value: str | None) -> str | None:
         return normalize_url(value) if value is not None else None
 
     @model_validator(mode="after")
-    def _check_fields(self) -> "ItemUpdate":
+    def _check_fields(self) -> ItemUpdate:
         if not self.model_fields_set:
             raise ValueError("Передай хотя бы одно поле")
         for field in self.model_fields_set:
@@ -72,7 +77,6 @@ class ItemOut(BaseModel):
     id: int
     name: str
     url: str
-    is_active: bool
     last_price: Decimal | None
     updated_at: datetime
 
@@ -84,9 +88,46 @@ class ItemList(BaseModel):
     items: list[ItemOut]
 
 
-class PriceRow(NamedTuple):
-    id: int
-    name: str
-    url: str
-    last_price: Decimal
+class ItemRow(BaseModel):
+    """Товар для обновления цены: id и url."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: ItemId
+    url: str = Field(max_length=2048)
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(_cls, value: str) -> str:
+        return normalize_url(value)
+
+
+class Items(RootModel[list[ItemRow]]):
+    """Список товаров для обновления цен."""
+
+
+class Prices(RootModel[dict[ItemId, Price]]):
+    """Цены товаров: id -> цена."""
+
+
+class ItemPrice(BaseModel):
+    """Результат парсинга: id товара и его новая цена."""
+
+    item_id: ItemId
+    price: Price
+
+
+class PriceRow(BaseModel):
+    """Строка товара с ценой из БД."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: ItemId
+    name: Name
+    url: str = Field(max_length=2048)
+    last_price: Price | None = None
     updated_at: datetime
+
+
+class Rows(RootModel[list[PriceRow]]):
+    """Список строк товаров с ценами."""

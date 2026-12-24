@@ -1,36 +1,34 @@
 import asyncio
 
-from redis.exceptions import RedisError
-
-from app.common.cache import save_prices_to_redis, close_redis
-from app.common.config import MAX_CONCURRENT_REQUESTS, PROXIES, PROXY_COOLDOWN_SECONDS
-from app.common.logger import logger
+from app.common.base import async_session
+from app.common.config import MAX_CONCURRENT_REQUESTS, PROXIES
+from app.common.logger import logger, setup_logger
 from app.common.proxy_pool import ProxyPool
-from app.common.queries import update_prices, get_all_urls_for_update, get_all_prices
+from app.common.schemas import Prices
 from app.common.script import process_url
+from app.common.storage import get_all_urls_for_update, update_prices
 
 
 async def main() -> None:
-    items = await get_all_urls_for_update()
+    setup_logger()
+
+    async with async_session() as session:
+        items = await get_all_urls_for_update(session)
+
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
-    pool = ProxyPool(PROXIES, PROXY_COOLDOWN_SECONDS)
+    pool = ProxyPool(PROXIES)
 
     results = await asyncio.gather(
-        *(process_url(item_id, url, semaphore, pool) for item_id, url in items)
+        *(process_url(item.id, item.url, semaphore, pool) for item in items.root)
     )
-    prices = dict(result for result in results if result is not None)
+    prices = Prices.model_validate(
+        {result.item_id: result.price for result in results if result is not None}
+    )
 
-    await update_prices(prices)                          # 1. Postgres
-    logger.info("Обновлено %d из %d", len(prices), len(items))
+    async with async_session() as session, session.begin():
+        await update_prices(session, prices)
 
-    try:                                                 # 2. Redis
-        rows = await get_all_prices()
-        await save_prices_to_redis(rows)
-        logger.info("В Redis записано %d товаров", len(rows))
-    except RedisError:
-        logger.exception("Redis не обновлён")
-    finally:
-        await close_redis()
+    logger.info(f"Обновлено {len(prices.root)} из {len(items.root)}")
 
 
 if __name__ == "__main__":
