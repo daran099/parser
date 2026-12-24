@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.0/gitleaks_8.30.0_linux_x64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin gitleaks
+
+      - name: Gitleaks
+        run: gitleaks git . --config .gitleaks.toml --no-banner --redact --verbose
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.14.0"
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.14
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Ruff
+        run: uv run ruff check app tests alembic
+
+      - name: Black
+        run: uv run black --check app tests alembic
+
+      - name: Mypy
+        run: uv run mypy app tests
+
+      - name: Vulture
+        run: uv run vulture app tests --min-confidence 80
+
+      - name: Unit tests
+        run: uv run pytest -m "not integration"
+
+      - name: Start test Postgres
+        run: docker compose -f docker-compose.test.yaml up -d --wait
+
+      - name: Integration tests
+        run: uv run pytest -m integration
+
+      - name: Stop test Postgres
+        if: always()
+        run: docker compose -f docker-compose.test.yaml down

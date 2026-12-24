@@ -4,13 +4,11 @@ title = "Gitleaks project config"
 useDefault = true
 
 [allowlist]
-description = "Ignore test fixtures and example/XAPK lines in README"
+description = "Ignore saved Allegro HTML fixtures and old README placeholder from removed Admin API"
 paths = [
-  '''^tests/fixtures/''',
-  '''^README\.md$'''
+  '''^tests/fixtures/'''
 ]
 regexTarget = "line"
 regexes = [
-  '''X-API-Key''',
-  '''(?i)xapk'''
+  '''X-API-Key:\s*change-me-admin''',
 ]

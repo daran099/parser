@@ -27,6 +27,7 @@ Redis и HTTP API в проекте нет: единственное храни�
 
 ```
 parser/
+├── .github/workflows/ci.yml   CI: gitleaks, линтеры и тесты
 ├── alembic/
 │   ├── env.py                 настройка Alembic (URL из .env)
 │   └── versions/              миграции
@@ -53,6 +54,8 @@ parser/
 ├── pyproject.toml             зависимости и конфиги uv, Alembic, pytest, mypy, vulture
 ├── uv.lock
 ├── .env.example
+├── .gitleaks.toml             правила gitleaks
+├── .pre-commit-config.yaml    локальный хук gitleaks
 └── README.md
 ```
 
@@ -180,4 +183,10 @@ uv run ruff check app tests alembic
 uv run black --check app tests alembic
 uv run mypy app tests
 uv run vulture app tests --min-confidence 80
+gitleaks git . --config .gitleaks.toml --no-banner --redact --verbose
 ```
+
+Те же проверки и тесты запускаются в GitHub Actions (`.github/workflows/ci.yml`) на каждый
+push и pull request в порядке от быстрых к долгим: gitleaks по истории git, ruff, black,
+mypy, vulture, unit-тесты, затем интеграционные тесты с тестовым Postgres из
+`docker-compose.test.yaml`.
